@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
+import ImageIO
 import SafariServices
 import Combine
 
@@ -44,16 +45,15 @@ final class ActionViewController: UIViewController, SFSafariViewControllerDelega
         loaded = true
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
-        guard let provider = providers.first(where: {
-            $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
-        }) else {
-            model.fail("Compartilhe uma imagem ou uma captura de tela.")
+        let candidates = providers.filter { ImageAttachment.supports($0) }
+        guard !candidates.isEmpty else {
+            model.fail("Compartilhe a imagem com QR Code.")
             return
         }
 
         work = Task { [weak self] in
             do {
-                let data = try await ImageAttachment.load(provider)
+                let data = try await ImageAttachment.load(candidates)
                 try Task.checkCancellation()
                 let codes = try await Task.detached(priority: .userInitiated) {
                     try ScreenDecoder.scan(data: data)
@@ -65,7 +65,7 @@ final class ActionViewController: UIViewController, SFSafariViewControllerDelega
                 return
             } catch {
                 guard let self, !self.finished else { return }
-                self.model.fail("Não foi possível ler a imagem. Tente compartilhar novamente.")
+                self.model.fail("Não foi possível abrir a imagem. Compartilhe a foto do QR Code, não apenas o texto ou link.")
             }
         }
     }
@@ -165,44 +165,78 @@ enum AttachmentError: Error { case unreadable, tooLarge }
 @MainActor
 private enum ImageAttachment {
     nonisolated static let limit = 32 * 1024 * 1024
+    private static let genericTypes = [UTType.data.identifier, UTType.item.identifier]
 
-    static func load(_ provider: NSItemProvider) async throws -> Data {
-        let actualTypes = provider.registeredTypeIdentifiers.filter {
-            UTType($0)?.conforms(to: .image) == true
+    static func supports(_ provider: NSItemProvider) -> Bool {
+        !types(for: provider).isEmpty
+    }
+
+    // A host may advertise a JPEG/PNG, a local file URL, or a generic
+    // file representation. Never interpret web URLs as image sources.
+    private static func types(for provider: NSItemProvider) -> [String] {
+        let registered = provider.registeredTypeIdentifiers
+        let images = registered.filter { UTType($0)?.conforms(to: .image) == true }
+        let files = registered.filter { UTType($0)?.conforms(to: .fileURL) == true }
+        let generic = registered.filter { genericTypes.contains($0) }
+        var types = images + files + generic
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
+           !types.contains(UTType.image.identifier) {
+            types.append(UTType.image.identifier)
         }
-        let type = actualTypes.first ?? UTType.image.identifier
-        if let data = await loadRepresentation(provider, type: type) {
-            guard data.count <= limit else { throw AttachmentError.tooLarge }
-            return data
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+           !types.contains(UTType.fileURL.identifier) {
+            types.append(UTType.fileURL.identifier)
         }
-        // Some host apps provide UIImage or a temporary file rather than Data.
-        // Read it only inside the provider callback; no file is created by QRNATELA.
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: type, options: nil) { item, error in
-                do {
-                    if let data = item as? Data {
-                        guard data.count <= limit else { throw AttachmentError.tooLarge }
-                        continuation.resume(returning: data)
-                    } else if let url = item as? URL, url.isFileURL {
-                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                        guard let size, size <= limit else { throw AttachmentError.tooLarge }
-                        let data = try Data(contentsOf: url)
-                        guard data.count <= limit else { throw AttachmentError.tooLarge }
-                        continuation.resume(returning: data)
-                    } else if let image = item as? UIImage {
-                        let scale = image.scale
-                        guard image.size.width * scale <= 4096,
-                              image.size.height * scale <= 4096,
-                              let data = image.pngData(), data.count <= limit else {
-                            throw AttachmentError.tooLarge
-                        }
-                        continuation.resume(returning: data)
-                    } else {
-                        continuation.resume(throwing: error ?? AttachmentError.unreadable)
-                    }
-                } catch {
-                    continuation.resume(throwing: error)
+        return types
+    }
+
+    static func load(_ providers: [NSItemProvider]) async throws -> Data {
+        // Prefer providers explicitly identified as images over generic files.
+        let ordered = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+            + providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        for provider in ordered {
+            for type in types(for: provider) {
+                try Task.checkCancellation()
+                let isFileURL = UTType(type)?.conforms(to: .fileURL) == true
+                if !isFileURL {
+                    // Read inside the callback: provider-owned temporary files
+                    // need not exist after the callback returns.
+                    if let data = await loadFile(provider, type: type) { return data }
+                    try Task.checkCancellation()
+                    if let data = await loadRepresentation(provider, type: type) { return data }
+                    try Task.checkCancellation()
                 }
+                if let data = await loadItem(provider, type: type) { return data }
+            }
+        }
+        throw AttachmentError.unreadable
+    }
+
+    // Identify image bytes before sending them to the QR decoder. A generic
+    // file may be a document or other unsupported item.
+    nonisolated private static func imageData(_ data: Data) -> Data? {
+        guard !data.isEmpty, data.count <= limit,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source),
+              UTType(identifier as String)?.conforms(to: .image) == true else { return nil }
+        return data
+    }
+
+    nonisolated private static func readFile(_ url: URL) -> Data? {
+        guard url.isFileURL else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size > 0, size <= limit,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return imageData(data)
+    }
+
+    private static func loadFile(_ provider: NSItemProvider, type: String) async -> Data? {
+        await withCheckedContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                continuation.resume(returning: url.flatMap { ImageAttachment.readFile($0) })
             }
         }
     }
@@ -210,7 +244,26 @@ private enum ImageAttachment {
     private static func loadRepresentation(_ provider: NSItemProvider, type: String) async -> Data? {
         await withCheckedContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
-                continuation.resume(returning: data)
+                continuation.resume(returning: data.flatMap { ImageAttachment.imageData($0) })
+            }
+        }
+    }
+
+    private static func loadItem(_ provider: NSItemProvider, type: String) async -> Data? {
+        await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
+                if let data = item as? Data {
+                    continuation.resume(returning: ImageAttachment.imageData(data))
+                } else if let url = item as? URL {
+                    continuation.resume(returning: ImageAttachment.readFile(url))
+                } else if let image = item as? UIImage,
+                          image.size.width * image.scale <= 4096,
+                          image.size.height * image.scale <= 4096,
+                          let data = image.pngData() {
+                    continuation.resume(returning: ImageAttachment.imageData(data))
+                } else {
+                    continuation.resume(returning: nil)
+                }
             }
         }
     }

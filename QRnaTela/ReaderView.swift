@@ -10,7 +10,7 @@ struct ReaderView: View {
                 .frame(width: 76, height: 76)
                 .accessibilityHidden(true)
             Text("QRNATELA").font(.title2.weight(.semibold))
-            Text("Abra a imagem com QR Code.")
+            Text("Abra a imagem com QR Code no WhatsApp.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -24,7 +24,7 @@ struct ReaderView: View {
             .foregroundStyle(Color(red: 0.035, green: 0.49, blue: 0.40))
             .padding(12)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-            Text("Também funciona com uma captura de tela. Nenhum atalho ou gesto é necessário.")
+            Text("Escolha QRNATELA entre os apps de compartilhamento. Não é preciso salvar em Fotos.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
