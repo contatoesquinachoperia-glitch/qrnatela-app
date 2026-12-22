@@ -42,6 +42,11 @@ struct ActionReaderView: View {
                             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 2))
                             .accessibilityHidden(true)
                     }
+                    if item.image == nil, item.finding.isPix {
+                        Text("PIX Copia e Cola")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
                     if !item.finding.isPix, item.finding.url != nil {
                         if let host = item.finding.host {
                             Text(host)
@@ -75,11 +80,19 @@ struct ActionReaderView: View {
                 }
                 .padding(.horizontal, 20)
             } else {
-                Text(model.message ?? "Nenhum QR Code encontrado.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(20)
+                VStack(spacing: 8) {
+                    Text(model.message ?? "Nenhum QR Code encontrado.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let diagnostic = model.diagnostic {
+                        Text(diagnostic)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(20)
             }
             Spacer(minLength: 24)
         }

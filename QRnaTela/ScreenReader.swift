@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Vision
 import ImageIO
+import CoreImage
 import UniformTypeIdentifiers
 
 // Immutable value objects. CGImage is immutable; the raster is copied to
@@ -46,21 +47,46 @@ enum ScreenDecoder {
                 kCGImageSourceThumbnailMaxPixelSize: 4096
               ] as CFDictionary) else { throw ScreenScanError.invalidImage }
 
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-        try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
-
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        let located: [Located] = (request.results ?? []).compactMap { item in
-            guard let text = item.payloadStringValue, !text.isEmpty else { return nil }
-            let b = item.boundingBox
-            guard b.minX.isFinite, b.minY.isFinite, b.width.isFinite, b.height.isFinite else { return nil }
-            // Vision reports normalized, bottom-left coordinates.
+        func location(_ text: String?, _ b: CGRect) -> Located? {
+            guard let text, !text.isEmpty,
+                  b.minX.isFinite, b.minY.isFinite, b.width.isFinite, b.height.isFinite else { return nil }
+            // Both detectors use bottom-left coordinates; normalize before cropping.
             let r = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
                 .intersection(unit)
             guard !r.isNull, r.width > 0, r.height > 0 else { return nil }
             return Located(finding: QRFinding(content: text), rect: r)
-        }.sorted {
+        }
+
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        var located = [Located]()
+        var visionError: Error?
+        do {
+            try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
+            located = (request.results ?? []).compactMap { location($0.payloadStringValue, $0.boundingBox) }
+        } catch {
+            visionError = error
+        }
+
+        // A second system-provided detector can recover QR symbols that
+        // Vision misses, including dense payment codes.
+        if located.isEmpty {
+            if let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                         options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) {
+                let features = detector.features(in: CIImage(cgImage: image))
+                let w = CGFloat(image.width), h = CGFloat(image.height)
+                located = features.compactMap { feature in
+                    guard let qr = feature as? CIQRCodeFeature else { return nil }
+                    let b = qr.bounds
+                    return location(qr.messageString, CGRect(x: b.minX/w, y: b.minY/h,
+                                                              width: b.width/w, height: b.height/h))
+                }
+            } else if let visionError {
+                throw visionError
+            }
+        }
+        located.sort {
             let a = hypot($0.rect.midX - 0.5, $0.rect.midY - 0.5)
             let b = hypot($1.rect.midX - 0.5, $1.rect.midY - 0.5)
             return a < b

@@ -29,7 +29,7 @@
 		<key>NSExtensionAttributes</key>
 		<dict>
 			<key>NSExtensionActivationRule</key>
-			<string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image") OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url") OR (ANY $attachment.registeredTypeIdentifiers == "public.data") OR (ANY $attachment.registeredTypeIdentifiers == "public.item")).@count &gt; 0).@count &gt; 0</string>
+			<string>SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image") OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url") OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text") OR (ANY $attachment.registeredTypeIdentifiers == "public.text") OR (ANY $attachment.registeredTypeIdentifiers == "public.url") OR (ANY $attachment.registeredTypeIdentifiers == "public.data") OR (ANY $attachment.registeredTypeIdentifiers == "public.item")).@count &gt; 0).@count &gt; 0</string>
 		</dict>
 	</dict>
 </dict>
