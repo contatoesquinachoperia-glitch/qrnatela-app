@@ -19,7 +19,7 @@ private final class FrameReader: NSObject, SCStreamOutput {
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
               let image = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let now = Date().timeIntervalSinceReferenceDate
-        guard now - lastProcessed >= 0.35 else { return }
+        guard now - lastProcessed >= 0.5 else { return }
         lastProcessed = now
         autoreleasepool {
             let request = VNDetectBarcodesRequest()
@@ -128,11 +128,7 @@ final class ScreenReader: NSObject, ObservableObject {
         let reduction = min(1, 1920 / max(nativeW, nativeH))
         configuration.width = max(2, Int(nativeW * reduction) / 2 * 2)
         configuration.height = max(2, Int(nativeH * reduction) / 2 * 2)
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 2)
-        configuration.queueDepth = 3
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.capturesAudio = false
-        configuration.captureMicrophone = false
 
         let output = FrameReader { [weak self] codes in
             Task { @MainActor in self?.receive(codes, session: token) }
