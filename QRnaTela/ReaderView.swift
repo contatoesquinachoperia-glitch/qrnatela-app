@@ -1,183 +1,149 @@
 import SwiftUI
-import Combine
-import UIKit
+import AppIntents
 
-struct ReaderView: View {
-    @ObservedObject var reader: ScreenReader
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
-    @State private var showingDiagnostics = false
-    @State private var copied = false
+private let scanTeal = Color(red: 0.05, green: 0.76, blue: 0.60)
+private let pillDark = Color(red: 0.035, green: 0.22, blue: 0.19)
 
-    private let mint = Color(red: 0.34, green: 0.95, blue: 0.77)
-    private let base = Color(red: 0.035, green: 0.055, blue: 0.085)
-    private let panel = Color(red: 0.073, green: 0.105, blue: 0.15)
+struct QRActionPill: View {
+    let title: String
+    let symbol: String
 
     var body: some View {
-        ZStack {
-            base.ignoresSafeArea()
-            VStack(spacing: 18) {
-                Button(action: changeReaderState) {
-                    HStack(spacing: 11) {
-                        if reader.isBusy {
-                            ProgressView().tint(base)
-                        } else {
-                            Image(systemName: reader.isActive ? "checkmark.circle.fill" : "power")
-                                .font(.system(size: 22, weight: .semibold))
-                        }
-                        Text(buttonTitle)
-                            .font(.title3.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 70)
-                    .foregroundStyle(reader.isActive ? mint : base)
-                    .background(reader.isActive ? mint.opacity(0.13) : mint,
-                                in: RoundedRectangle(cornerRadius: 23))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 23)
-                            .strokeBorder(reader.isActive ? mint.opacity(0.5) : .clear, lineWidth: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(reader.isActive ? "Toque para desativar" : "Toque para iniciar a leitura de tela")
-                .contextMenu {
-                    Button("Diagnóstico do leitor") { showingDiagnostics = true }
-                }
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(scanTeal)
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 13)
+        .frame(height: 36)
+        .background(pillDark, in: Capsule())
+        .overlay(Capsule().strokeBorder(scanTeal.opacity(0.55), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.20), radius: 5, y: 2)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+}
 
-                if let feedback = reader.actionFeedback {
-                    Text(feedback)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(mint)
-                        .multilineTextAlignment(.center)
-                } else if reader.needsNotificationSettings || reader.isBusy {
-                    Text(reader.message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                } else if !reader.isActive && !reader.message.hasPrefix("Ative o leitor") && reader.message != "Leitor desativado." {
-                    Text(reader.message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
+struct ReaderView: View {
+    @Environment(\.openURL) private var openURL
+    @State private var setup = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image("BrandMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 72, height: 72)
+                .accessibilityHidden(true)
+            Text("QRNATELA")
+                .font(.system(size: 25, weight: .semibold))
+            Text("Leia o QR Code da tela quando precisar.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                setup = true
+            } label: {
+                QRActionPill(title: "Configurar acesso rápido", symbol: "hand.tap")
             }
-            .padding(28)
-            .frame(maxWidth: 420)
+            .buttonStyle(.plain)
+            Spacer()
         }
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
-        .task {
-            reader.completePendingActionIfActive()
-            await reader.refreshNotificationStatus()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                reader.completePendingActionIfActive()
-                Task { await reader.refreshNotificationStatus() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            reader.completePendingActionIfActive()
-        }
-        .sheet(isPresented: $showingDiagnostics) { diagnosticsView }
-        .sheet(item: $reader.selected, onDismiss: { copied = false }) { item in
-            resultView(item)
-        }
-    }
-
-    private var buttonTitle: String {
-        if reader.isActive { return "Desativar leitor" }
-        if reader.isBusy { return "Ativando…" }
-        if reader.needsNotificationSettings { return "Permitir avisos" }
-        return "Ativar leitor"
-    }
-
-    private func changeReaderState() {
-        reader.clearFeedback()
-        if reader.isActive || reader.isBusy {
-            Task { await reader.stop() }
-        } else if reader.needsNotificationSettings {
-            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-        } else {
-            Task { await reader.begin() }
-        }
-    }
-
-    private var diagnosticsView: some View {
-        NavigationStack {
-            List {
-                Section("Sessão") {
-                    LabeledContent("Estado", value: reader.phase.rawValue)
-                    Text(reader.captureDiagnostic)
-                    LabeledContent("Amostras recebidas", value: String(reader.receivedSamples))
-                    LabeledContent("Quadros analisados", value: String(reader.analyzedFrames))
-                    LabeledContent("Detecções QR", value: String(reader.detectedQRs))
-                    if let last = reader.lastSampleAt {
-                        LabeledContent("Última amostra") { Text(last, style: .time) }
-                    }
-                    LabeledContent("Avisos permitidos", value: reader.noticesEnabled ? "Sim" : "Não")
-                    Text(reader.notificationDiagnostic)
-                }
-                Section {
-                    Button("Limpar resultados desta sessão", role: .destructive) { reader.clearResults() }
-                    Text("Somente contagens e estado da sessão. Nenhuma imagem é salva.")
+        .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+        .sheet(isPresented: $setup) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Configure uma vez")
+                        .font(.title2.bold())
+                    Text("1. Em Atalhos, crie um atalho chamado QRNATELA.")
+                    Text("2. Adicione Tirar Captura de Tela (ou Capturar Tela).")
+                    Text("3. Adicione Ler QR da tela, do QRNATELA. Em Imagem da tela, selecione o resultado da captura anterior.")
+                    Text("4. Vá a Ajustes → Acessibilidade → Toque → Tocar Atrás. Escolha Tocar Duas Vezes ou Toque Triplo e selecione QRNATELA.")
+                    Text("A configuração é feita no iPhone. O app não monitora sua tela nem salva imagens na galeria.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Diagnóstico")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fechar") { showingDiagnostics = false }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
-
-    private func resultView(_ item: QRFinding) -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text(item.isPix ? "Código Pix" : (item.url != nil ? "Link encontrado" : "Conteúdo encontrado"))
-                        .font(.title.bold())
-                    Text(item.content)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(18)
-                        .background(panel, in: RoundedRectangle(cornerRadius: 15))
-                    if let url = item.url {
-                        Button { openURL(url) } label: {
-                            Text("Abrir link")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(mint)
-                    }
                     Button {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": item.content]],
-                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
-                        copied = true
+                        if let url = URL(string: "shortcuts://") { openURL(url) }
                     } label: {
-                        Text(copied ? "Copiado" : "Copiar")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 50)
+                        QRActionPill(title: "Abrir Atalhos", symbol: "arrow.up.right")
                     }
-                    .buttonStyle(.bordered)
-                    .tint(mint)
+                    .buttonStyle(.plain)
+                    Button("Concluir") { setup = false }
                 }
-                .padding(24)
+                .padding(26)
             }
-            .background(base.ignoresSafeArea())
-            .navigationTitle("Conteúdo")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Fechar") { reader.selected = nil }.foregroundStyle(mint)
+            .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+struct CompactResultView: View {
+    let result: CompactSession.Result?
+    let token: String
+
+    var body: some View {
+        VStack(spacing: 5) {
+            if result?.copied == true {
+                QRActionPill(title: "Copiado!", symbol: "checkmark")
+            } else if let result, result.items.indices.contains(result.selected) {
+                let item = result.items[result.selected]
+                if let image = item.image {
+                    Image(decorative: image, scale: 1, orientation: .up)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(maxWidth: 92, maxHeight: 92)
+                        .padding(5)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(scanTeal, lineWidth: 2))
+                        .accessibilityHidden(true)
                 }
+                if !item.finding.isPix, item.finding.url != nil {
+                    Button(intent: QROpenSnippetIntent(token: token, index: result.selected)) {
+                        QRActionPill(title: "Abrir link", symbol: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+                    if let host = item.finding.host {
+                        Text(host)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                } else {
+                    Button(intent: QRCopySnippetIntent(token: token, index: result.selected)) {
+                        QRActionPill(title: item.actionTitle, symbol: item.symbol)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if result.items.count > 1 {
+                    HStack(spacing: 12) {
+                        Button(intent: QRChooseSnippetIntent(token: token, index: (result.selected + result.items.count - 1) % result.items.count)) {
+                            Image(systemName: "chevron.left")
+                        }
+                        .accessibilityLabel("QR anterior")
+                        Text("\(result.selected + 1) / \(result.items.count)")
+                            .font(.caption2)
+                        Button(intent: QRChooseSnippetIntent(token: token, index: (result.selected + 1) % result.items.count)) {
+                            Image(systemName: "chevron.right")
+                        }
+                        .accessibilityLabel("Próximo QR")
+                    }
+                    .font(.caption)
+                }
+            } else if let result {
+                Text(result.message ?? "Nenhum QR Code encontrado.").font(.subheadline)
+            } else {
+                Text("Leitura encerrada. Acione novamente.").font(.footnote)
             }
         }
-        .preferredColorScheme(.dark)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
     }
 }
