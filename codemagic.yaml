@@ -19,6 +19,7 @@ workflows:
       ios_signing:
         provisioning_profiles:
           - qrnatela_appstore
+          - qrnatela_action_appstore
         certificates:
           - apple_distribution_nelson
     scripts:
