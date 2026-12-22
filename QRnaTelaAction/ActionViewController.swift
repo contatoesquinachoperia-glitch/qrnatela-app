@@ -56,8 +56,10 @@ final class ActionViewController: UIViewController, SFSafariViewControllerDelega
                 switch result {
                 case .codes(let codes): self.model.present(codes)
                 case .noQR: self.model.fail("Imagem recebida, mas nenhum QR Code foi encontrado.", diagnostic: "QR-02 " + diagnostic)
-                case .invalidImage: self.model.fail("A imagem chegou, mas não pôde ser analisada.", diagnostic: "QR-03 " + diagnostic)
-                case .unsupported: self.model.fail("O compartilhamento não entregou uma imagem legível nem um PIX Copia e Cola.", diagnostic: "QR-01 " + diagnostic)
+                case .invalidImage: self.model.fail("O arquivo chegou, mas não pôde ser analisado.", diagnostic: "QR-03 " + diagnostic)
+                case .noQRInPDF: self.model.fail("PDF recebido. Nenhum QR Code encontrado nas primeiras 12 páginas.", diagnostic: "QR-05 " + diagnostic)
+                case .lockedPDF: self.model.fail("O PDF está protegido por senha. Compartilhe uma cópia desbloqueada.", diagnostic: "QR-06 " + diagnostic)
+                case .unsupported: self.model.fail("O compartilhamento não entregou uma imagem, PDF legível ou PIX Copia e Cola.", diagnostic: "QR-01 " + diagnostic)
                 }
             } catch is CancellationError {
                 return
@@ -139,6 +141,11 @@ final class ActionReaderModel: ObservableObject {
         self.diagnostic = diagnostic
     }
 
+    func select(_ index: Int) {
+        guard items.indices.contains(index) else { return }
+        selected = index
+    }
+
     func move(_ delta: Int) {
         guard items.count > 1 else { return }
         selected = (selected + delta + items.count) % items.count
@@ -165,13 +172,19 @@ final class ActionReaderModel: ObservableObject {
 
 // The diagnostic never includes a payload, URL, path, or file name.
 private enum SharedResult {
-    case codes([CompactCode]), noQR, invalidImage, unsupported
+    case codes([CompactCode]), noQR, invalidImage, unsupported, noQRInPDF, lockedPDF
 }
 
 @MainActor
 private enum SharedInput {
     nonisolated static let limit = 32 * 1024 * 1024
     private static let generic = [UTType.data.identifier, UTType.item.identifier, UTType.url.identifier]
+    private static let pdfAlias = "com.adobe.pdf.file-url"
+
+    private static func isPDFProvider(_ provider: NSItemProvider) -> Bool {
+        provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
+            || provider.registeredTypeIdentifiers.contains(pdfAlias)
+    }
 
     static func diagnostic(_ providers: [NSItemProvider]) -> String {
         let types = Set(providers.flatMap { $0.registeredTypeIdentifiers })
@@ -185,19 +198,24 @@ private enum SharedInput {
     private static func types(for provider: NSItemProvider) -> [String] {
         let registered = provider.registeredTypeIdentifiers
         let images = registered.filter { UTType($0)?.conforms(to: .image) == true }
+        let pdfs = registered.filter { UTType($0)?.conforms(to: .pdf) == true || $0 == pdfAlias }
         let files = registered.filter { UTType($0)?.conforms(to: .fileURL) == true }
-        var result = images + files + registered.filter { generic.contains($0) }
-        for type in [UTType.image.identifier, UTType.fileURL.identifier, UTType.url.identifier] {
+        // PDF first: the host may also offer a low-res preview image.
+        var result = pdfs + images + files + registered.filter { generic.contains($0) }
+        for type in [UTType.pdf.identifier, UTType.image.identifier, UTType.fileURL.identifier, UTType.url.identifier] {
             if provider.hasItemConformingToTypeIdentifier(type), !result.contains(type) {
                 result.append(type)
             }
         }
-        return result
+        var seen = Set<String>()
+        return result.filter { seen.insert($0).inserted }
     }
 
     static func resolve(_ input: [NSExtensionItem], providers: [NSItemProvider]) async throws -> SharedResult {
         var hadImage = false
         var analyzedImage = false
+        var analyzedPDF = false
+        var lockedPDF = false
         var seen = Set<Int>()
         var sharedPix: CompactCode?
 
@@ -208,22 +226,37 @@ private enum SharedInput {
             hadImage = true
             try Task.checkCancellation()
             do {
-                let codes = try await Task.detached(priority: .userInitiated) {
+                let scanner = Task.detached(priority: .userInitiated) {
                     try ScreenDecoder.scan(data: data)
-                }.value
-                analyzedImage = true
+                }
+                let codes = try await withTaskCancellationHandler(operation: {
+                    try await scanner.value
+                }, onCancel: {
+                    scanner.cancel()
+                })
+                if ScreenDecoder.looksLikePDF(data) { analyzedPDF = true }
+                else { analyzedImage = true }
                 return codes.isEmpty ? nil : codes
+            } catch ScreenScanError.protectedPDF {
+                lockedPDF = true
+                return nil
             } catch {
                 try Task.checkCancellation()
                 return nil
             }
         }
 
-        let ordered = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-            + providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        let ordered = providers.filter { isPDFProvider($0) }
+            + providers.filter { !isPDFProvider($0) && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+            + providers.filter { !isPDFProvider($0) && !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
         for provider in ordered {
             try Task.checkCancellation()
-            if provider.canLoadObject(ofClass: UIImage.self),
+            // Some document providers expose the file as NSURL rather
+            // than as raw PDF bytes. Read within the provider callback.
+            if (isPDFProvider(provider) || provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)),
+               provider.canLoadObject(ofClass: NSURL.self),
+               let codes = try await inspect(await loadURLObject(provider)) { return .codes(codes) }
+            if !isPDFProvider(provider), provider.canLoadObject(ofClass: UIImage.self),
                let image = await loadImageObject(provider),
                let codes = try await inspect(normalize(image)) { return .codes(codes) }
             for type in types(for: provider) {
@@ -241,7 +274,7 @@ private enum SharedInput {
                     }
                 }
                 let urlType = UTType(type)?.conforms(to: .url) == true
-                if !urlType {
+                if !urlType || type == pdfAlias || UTType(type)?.conforms(to: .pdf) == true {
                     if let codes = try await inspect(await loadFile(provider, type: type)) { return .codes(codes) }
                     try Task.checkCancellation()
                     if let codes = try await inspect(await loadInPlace(provider, type: type)) { return .codes(codes) }
@@ -275,6 +308,8 @@ private enum SharedInput {
                    let code = pix(text) { return .codes([code]) }
             }
         }
+        if analyzedPDF { return .noQRInPDF }
+        if lockedPDF { return .lockedPDF }
         return analyzedImage ? .noQR : (hadImage ? .invalidImage : .unsupported)
     }
 
@@ -307,11 +342,12 @@ private enum SharedInput {
         return data
     }
 
-    nonisolated private static func imageData(_ data: Data) -> Data? {
-        // The decoder itself attempts thumbnail creation. Do not reject
-        // valid host data based solely on an inferred type identifier.
-        guard !data.isEmpty, data.count <= limit,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+    nonisolated private static func documentData(_ data: Data) -> Data? {
+        guard !data.isEmpty, data.count <= limit else { return nil }
+        // Do NOT ask ImageIO to treat a PDF as an ordinary image. Forward
+        // the complete PDF bytes to the page renderer and QR scanner.
+        if ScreenDecoder.looksLikePDF(data) { return data }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
               let identifier = CGImageSourceGetType(source),
               UTType(identifier as String)?.conforms(to: .image) == true else { return nil }
@@ -336,7 +372,7 @@ private enum SharedInput {
                     guard count > 0, let chunk = try file.read(upToCount: count), !chunk.isEmpty else { break }
                     bytes.append(chunk)
                 }
-                result = SharedInput.imageData(bytes)
+                result = SharedInput.documentData(bytes)
             } catch { return }
         }
         return coordinatorError == nil ? result : nil
@@ -354,6 +390,17 @@ private enum SharedInput {
         }
     }
 
+    private static func loadURLObject(_ provider: NSItemProvider) async -> Data? {
+        await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: NSURL.self) { object, _ in
+                guard let url = object as? NSURL else {
+                    continuation.resume(returning: nil); return
+                }
+                continuation.resume(returning: SharedInput.readFile(url as URL))
+            }
+        }
+    }
+
     private static func loadLegacy(_ provider: NSItemProvider, type: String) async -> Legacy? {
         await withCheckedContinuation { continuation in
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
@@ -362,7 +409,7 @@ private enum SharedInput {
                 } else if let url = item as? URL, let data = SharedInput.readFile(url) {
                     continuation.resume(returning: .bytes(data))
                 } else if let data = item as? Data {
-                    if let image = SharedInput.imageData(data) {
+                    if let image = SharedInput.documentData(data) {
                         continuation.resume(returning: .bytes(image))
                     } else if data.count <= 8192, let text = String(data: data, encoding: .utf8) {
                         continuation.resume(returning: .text(text))
@@ -393,7 +440,7 @@ private enum SharedInput {
     private static func loadBytes(_ provider: NSItemProvider, type: String) async -> Data? {
         await withCheckedContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
-                continuation.resume(returning: data.flatMap { SharedInput.imageData($0) })
+                continuation.resume(returning: data.flatMap { SharedInput.documentData($0) })
             }
         }
     }

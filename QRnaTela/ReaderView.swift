@@ -10,7 +10,7 @@ struct ReaderView: View {
                 .frame(width: 76, height: 76)
                 .accessibilityHidden(true)
             Text("QRNATELA").font(.title2.weight(.semibold))
-            Text("Abra a imagem com QR Code no WhatsApp.")
+            Text("Abra a foto ou PDF com QR Code no WhatsApp.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack(spacing: 12) {

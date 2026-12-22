@@ -29,6 +29,20 @@ struct ActionReaderView: View {
                     .accessibilityLabel("Lendo QR Code")
             } else if model.copied {
                 pill("Copiado!", symbol: "checkmark")
+            } else if model.items.count > 1 {
+                Text("Escolha o QR Code")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.bottom, 8)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(model.items.indices, id: \.self) { index in
+                            multipleCodeRow(model.items[index], index: index)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
+                .frame(maxHeight: 300)
             } else if let item = model.selectedCode {
                 VStack(spacing: 8) {
                     if let image = item.image {
@@ -64,19 +78,7 @@ struct ActionReaderView: View {
                         Button(action: copy) { pill(item.actionTitle, symbol: "doc.on.doc") }
                             .buttonStyle(.plain)
                     }
-                    if model.items.count > 1 {
-                        HStack(spacing: 14) {
-                            Button { model.move(-1) } label: { Image(systemName: "chevron.left").padding(7) }
-                                .accessibilityLabel("QR anterior")
-                            Text("\(model.selected + 1) / \(model.items.count)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Button { model.move(1) } label: { Image(systemName: "chevron.right").padding(7) }
-                                .accessibilityLabel("Próximo QR")
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                    }
+
                 }
                 .padding(.horizontal, 20)
             } else {
@@ -99,6 +101,69 @@ struct ActionReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemBackground))
         .privacySensitive()
+    }
+
+    // Each code has its own preview and explicit action. Selecting one
+    // never copies or opens any of the other QR codes.
+    private func multipleCodeRow(_ item: CompactCode, index: Int) -> some View {
+        let isLink = !item.finding.isPix && item.finding.url != nil
+        let type = item.finding.isPix ? "PIX" : (isLink ? "Link" : "Texto")
+        return HStack(spacing: 12) {
+            if let image = item.image {
+                Image(decorative: image, scale: 1, orientation: .up)
+                    .resizable()
+                    .interpolation(.none)
+                    .scaledToFit()
+                    .frame(width: 58, height: 58)
+                    .padding(5)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent, lineWidth: 1.5))
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 30))
+                    .foregroundStyle(dark)
+                    .frame(width: 68, height: 68)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text("\(type) \(index + 1)")
+                        .font(.caption.weight(.semibold))
+                    if let page = item.pageNumber {
+                        Text("· pág. \(page)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if isLink, let host = item.finding.host {
+                    Text(host)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Button {
+                    model.select(index)
+                    if isLink { open() } else { copy() }
+                } label: {
+                    pill(item.actionTitle, symbol: item.symbol)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(item.actionTitle), QR Code \(index + 1)")
+                if isLink {
+                    Button("Copiar link") {
+                        model.select(index)
+                        copy()
+                    }
+                    .font(.caption2.weight(.medium))
+                    .tint(Color(red: 0.03, green: 0.45, blue: 0.36))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func pill(_ title: String, symbol: String) -> some View {
