@@ -8,4 +8,30 @@ workflows:
     scripts:
       - name: Compilar QRNATELA
         script: bash ./VALIDAR_NO_MAC.sh
+  qrnatela-testflight:
+    name: QRNATELA - TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: 'PAPOU Codemagic'
+    environment:
+      xcode: '27.1'
+      ios_signing:
+        provisioning_profiles:
+          - qrnatela_appstore
+        certificates:
+          - apple_distribution_nelson
+    scripts:
+      - name: Configurar assinatura digital
+        script: xcode-project use-profiles
+      - name: Compilar aplicativo iOS
+        script: xcode-project build-ipa --project QRnaTela.xcodeproj --scheme QRnaTela
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
 
