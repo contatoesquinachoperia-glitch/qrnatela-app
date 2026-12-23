@@ -44,6 +44,12 @@ enum ScreenScanError: LocalizedError {
 
 enum ScreenDecoder {
     static let maxPDFPages = 12
+    // Lower memory use for older iPhones; the tiled QR fallback remains
+    // enabled for dense documents.
+    private static var rasterLimit: Int {
+        if #available(iOS 17.0, *) { return 4096 }
+        return 3072
+    }
 
     // PDF headers may have a small prefix before %PDF-. A header is only
     // a routing hint: Core Graphics validates the actual document.
@@ -63,7 +69,7 @@ enum ScreenDecoder {
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 4096
+                kCGImageSourceThumbnailMaxPixelSize: rasterLimit
               ] as CFDictionary) else { throw ScreenScanError.invalidImage }
 
         return try scanAllOnImage(image)
@@ -126,11 +132,11 @@ enum ScreenDecoder {
         let rotated = abs(page.rotationAngle % 180) == 90
         let pageW = rotated ? rect.height : rect.width
         let pageH = rotated ? rect.width : rect.height
-        let scale = 4096 / max(pageW, pageH)
+        let scale = CGFloat(rasterLimit) / max(pageW, pageH)
         guard scale.isFinite else { return nil }
         let width = max(1, Int((pageW * scale).rounded()))
         let height = max(1, Int((pageH * scale).rounded()))
-        guard width <= 4096, height <= 4096,
+        guard width <= rasterLimit, height <= rasterLimit,
               let context = CGContext(data: nil, width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceGray(),

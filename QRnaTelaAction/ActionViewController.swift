@@ -80,7 +80,7 @@ final class ActionViewController: UIViewController, SFSafariViewControllerDelega
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         dismissal?.cancel()
         dismissal = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(nanoseconds: 700_000_000)
             guard !Task.isCancelled else { return }
             self?.finish()
         }
@@ -328,7 +328,11 @@ private enum SharedInput {
         let w = image.size.width * image.scale
         let h = image.size.height * image.scale
         guard w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
-        let scale = min(1, 3072 / max(w, h))
+        // Smaller intermediate bitmaps on older devices reduce share-extension memory.
+        let maxDimension: CGFloat
+        if #available(iOS 17.0, *) { maxDimension = 3072 }
+        else { maxDimension = 2560 }
+        let scale = min(1, maxDimension / max(w, h))
         let size = CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

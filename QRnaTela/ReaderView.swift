@@ -29,6 +29,17 @@ struct ReaderView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Spacer()
+            HStack(spacing: 20) {
+                if let privacy = URL(string: "https://contatoesquinachoperia-glitch.github.io/qrnatela-app/privacy.html") {
+                    Link("Privacidade", destination: privacy)
+                }
+                if let support = URL(string: "https://contatoesquinachoperia-glitch.github.io/qrnatela-app/") {
+                    Link("Suporte", destination: support)
+                }
+            }
+            .font(.footnote)
+            .tint(Color(red: 0.035, green: 0.49, blue: 0.40))
+            .padding(.bottom, 8)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
